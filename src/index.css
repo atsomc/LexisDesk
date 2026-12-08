@@ -1,0 +1,191 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "IBM Plex Sans JP", system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans JP", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #0B111E;
+  --color-surface: #111827;
+  --color-elevated: #182234;
+  --color-border-subtle: #243045;
+  --color-border-strong: #33435E;
+  --color-accent: #38BDF8;
+  --color-accent-hover: #0EA5E9;
+  --color-ink: #E6EDF7;
+  --color-ink-muted: #94A3B8;
+  --color-ink-faint: #64748B;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    letter-spacing: 0.01em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek dark scrollbars for high-density panes */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243045;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #33435E;
+}
+
+/* Markdown prose formatting inside dark command center */
+.lexis-prose {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: #E6EDF7;
+}
+
+.lexis-prose h1,
+.lexis-prose h2,
+.lexis-prose h3 {
+  color: #F8FAFC;
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.lexis-prose h1 {
+  font-size: 1.05rem;
+}
+
+.lexis-prose h2 {
+  font-size: 0.975rem;
+}
+
+.lexis-prose h3 {
+  font-size: 0.9rem;
+}
+
+.lexis-prose p {
+  margin-bottom: 0.65rem;
+}
+
+.lexis-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.lexis-prose ul,
+.lexis-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+
+.lexis-prose ul {
+  list-style-type: disc;
+}
+
+.lexis-prose ol {
+  list-style-type: decimal;
+}
+
+.lexis-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.lexis-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background-color: #182234;
+  border: 1px solid #243045;
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+  color: #BAE6FD;
+}
+
+.lexis-prose pre {
+  background-color: #090E18;
+  border: 1px solid #243045;
+  border-radius: 6px;
+  padding: 0.75rem 0.9rem;
+  overflow-x: auto;
+  margin: 0.65rem 0;
+}
+
+.lexis-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #E2E8F0;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.lexis-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.8125rem;
+}
+
+.lexis-prose th,
+.lexis-prose td {
+  border: 1px solid #243045;
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.lexis-prose th {
+  background-color: #141D2E;
+  color: #F8FAFC;
+  font-weight: 600;
+}
+
+.lexis-prose blockquote {
+  padding: 0.4rem 0.85rem;
+  margin: 0.6rem 0;
+  background-color: #141D2E;
+  border: 1px solid #243045;
+  border-radius: 6px;
+  color: #CBD5E1;
+}
+
+.lexis-prose a {
+  color: #38BDF8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

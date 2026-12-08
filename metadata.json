@@ -1,0 +1,6 @@
+{
+  "name": "LexisDesk",
+  "description": "複数のAI機能と外部AIサービスの成果物を共通ディクショナリーで一元管理・相互引用できる高密度コマンドセンター型デスクトップハブ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
