@@ -9,7 +9,9 @@ import {
   ExternalLink,
   Eye,
   FileDown,
+  Film,
   Image as ImageIcon,
+  LayoutList,
   Loader2,
   Maximize2,
   Music,
@@ -121,6 +123,7 @@ export function ManuscriptStudio() {
     exitFocusMode,
     setPreviewVisualEntryId,
     setIllustrationDraftModalOpen,
+    setTopView,
     showToast,
   } = useLexis();
 
@@ -483,6 +486,24 @@ export function ManuscriptStudio() {
               >
                 <Eye className="w-3.5 h-3.5" />
                 <span>noteプレビュー</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopView('timeline')}
+                title="動画編集ソフト風の横軸タイムラインで本編・挿絵・BGM・伏線のタイミングを編集"
+                className="px-2.5 py-1 text-xs rounded flex items-center gap-1.5 whitespace-nowrap text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-[#182234] font-medium transition-colors"
+              >
+                <Film className="w-3.5 h-3.5 text-[#38BDF8]" />
+                <span>タイムライン</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopView('publish')}
+                title="①あらすじ・②本編・③Musicful・④タグ＋挿絵をドラッグ並べ替えしてファイナルプレビュー"
+                className="px-2.5 py-1 text-xs rounded flex items-center gap-1.5 whitespace-nowrap text-[#38BDF8] hover:bg-[#182234] font-medium transition-colors"
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span>公開準備</span>
               </button>
             </div>
 
@@ -1021,6 +1042,15 @@ export function ManuscriptStudio() {
           {/* Export / Publish Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#1E293B]">
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTopView('publish')}
+                className="px-3 py-1.5 bg-[#38BDF8] hover:bg-[#0EA5E9] text-[#0B111E] text-xs font-semibold rounded flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span>公開準備・ファイナルプレビュー</span>
+              </button>
+
               <button
                 type="button"
                 disabled={!currentManuscript.body.trim()}

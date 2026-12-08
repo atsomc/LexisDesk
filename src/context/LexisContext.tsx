@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { NoteImportEpisode, RelatedProjectContextPayload } from '../lib/api';
+import type {
+  NoteImportEpisode,
+  NoteMagazineEpisodeSummary,
+  NoteMagazineSummary,
+  RelatedProjectContextPayload,
+} from '../lib/api';
 import { deleteImageAsset, loadAllImageAssets, saveImageAsset } from '../lib/imageDb';
 import type { ImagePromptSource } from '../lib/imagePromptBuilder';
 import { storage } from '../lib/storage';
@@ -15,6 +20,7 @@ import {
   type DictionaryEntry,
   type DraftDictionaryPayload,
   type ExternalService,
+  type ForeshadowingItem,
   type LayoutMode,
   type ManuscriptDoc,
   type Project,
@@ -22,6 +28,7 @@ import {
   type ProjectStatus,
   type PromptTemplate,
   type ResearchRecord,
+  type SeriesGroup,
   type TopView,
   type VisualRecord,
   type WorkbenchKind,
@@ -60,15 +67,29 @@ interface LexisContextValue {
   dockOpen: boolean;
   setDockOpen: (open: boolean) => void;
 
-  // Projects, Series & Linked Projects
+  // Projects (= Series), Episodes & Cross-Series Foreshadowings
   projects: Project[];
-  activeProjectId: string; // 'all' or project.id
+  seriesGroups: SeriesGroup[];
+  activeSeriesGroup: SeriesGroup | null;
+  selectSeries: (seriesKey: string) => void;
+  activeProjectId: string; // 'all' or project/episode id
   setActiveProjectId: (id: string) => void;
   activeProject: Project | null;
   linkedProjects: Project[];
   activeLinkedStoryIds: string[];
   toggleLinkedStoryContext: (projectId: string) => void;
   activeLinkedStoriesPayload: RelatedProjectContextPayload[];
+  foreshadowings: ForeshadowingItem[];
+  addForeshadowing: (input: {
+    title: string;
+    detail: string;
+    originSeriesName?: string;
+    originEpisodeLabel?: string;
+    targetSeriesName?: string;
+  }) => void;
+  toggleForeshadowingIncluded: (id: string) => void;
+  toggleForeshadowingStatus: (id: string) => void;
+  deleteForeshadowing: (id: string) => void;
   createProject: (input: CreateProjectInput) => Project;
   createNextEpisode: (fromProjectId: string) => Project | null;
   updateProject: (id: string, patch: Partial<Project>) => void;
@@ -81,7 +102,17 @@ interface LexisContextValue {
     continuityBible: string;
     episodes: NoteImportEpisode[];
     sourceLinks: Array<Omit<ProjectSourceLink, 'id'>>;
+    createNextDraft?: boolean;
+    magazineUrl?: string;
   }) => Promise<Project>;
+  commitBatchNoteMagazines: (input: {
+    items: Array<{
+      magazine: NoteMagazineSummary;
+      episodes: NoteMagazineEpisodeSummary[];
+    }>;
+    linkSequential?: boolean;
+    createNextDraftOnLast?: boolean;
+  }) => Project | null;
   projectModalMode: 'create' | 'edit' | null;
   setProjectModalMode: (mode: 'create' | 'edit' | null) => void;
   noteImportModalOpen: boolean;
@@ -326,6 +357,9 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
   const [deskSplitMode, setDeskSplitModeState] = useState<DeskSplitMode>(() =>
     storage.loadDeskSplitMode()
   );
+  const [foreshadowings, setForeshadowings] = useState<ForeshadowingItem[]>(() =>
+    storage.loadForeshadowings()
+  );
   const lastNonFocusSplitRef = useRef<'balanced' | 'writer-wide'>(
     deskSplitMode === 'writer-wide' ? 'writer-wide' : 'balanced'
   );
@@ -363,6 +397,7 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => storage.savePrompts(promptTemplates), [promptTemplates]);
   useEffect(() => storage.saveDeskCategoryColors(deskCategoryColors), [deskCategoryColors]);
   useEffect(() => storage.saveDeskSplitMode(deskSplitMode), [deskSplitMode]);
+  useEffect(() => storage.saveForeshadowings(foreshadowings), [foreshadowings]);
 
   const setDeskSplitMode = useCallback((mode: DeskSplitMode) => {
     if (mode !== 'focus') {
@@ -397,6 +432,146 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
   const activeProject = useMemo(
     () => (activeProjectId === 'all' ? null : projects.find((p) => p.id === activeProjectId) ?? null),
     [activeProjectId, projects]
+  );
+
+  // Group individual episodes into Series (= Project in the user's mental model)
+  const seriesGroups = useMemo<SeriesGroup[]>(() => {
+    const byKey = new Map<string, Project[]>();
+    const keyById = new Map<string, string>();
+
+    for (const p of projects) {
+      const seriesKey = p.seriesName?.trim() || p.name;
+      keyById.set(p.id, seriesKey);
+      const list = byKey.get(seriesKey) ?? [];
+      list.push(p);
+      byKey.set(seriesKey, list);
+    }
+
+    const groups: SeriesGroup[] = [];
+    for (const [seriesKey, rawList] of byKey.entries()) {
+      const episodes = [...rawList].sort((a, b) => {
+        const epA = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+        const epB = b.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+        if (epA !== epB) return epA - epB;
+        return a.createdAt.localeCompare(b.createdAt);
+      });
+      const activeEpisode =
+        [...episodes].reverse().find((ep) => ep.status !== 'completed') ??
+        episodes[episodes.length - 1];
+      const status: ProjectStatus = episodes.some((ep) => ep.status !== 'completed')
+        ? 'active'
+        : 'completed';
+      const linkedKeysSet = new Set<string>();
+      for (const ep of episodes) {
+        for (const lid of ep.linkedProjectIds ?? []) {
+          const targetKey = keyById.get(lid);
+          if (targetKey && targetKey !== seriesKey) {
+            linkedKeysSet.add(targetKey);
+          }
+        }
+      }
+      groups.push({
+        seriesKey,
+        label: seriesKey,
+        episodes,
+        activeEpisode,
+        status,
+        linkedSeriesKeys: Array.from(linkedKeysSet),
+      });
+    }
+
+    // Order series: active ones first, then by most recently updated episode
+    return groups.sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      const aLatest = a.episodes.reduce((acc, ep) => (ep.updatedAt > acc ? ep.updatedAt : acc), '');
+      const bLatest = b.episodes.reduce((acc, ep) => (ep.updatedAt > acc ? ep.updatedAt : acc), '');
+      return bLatest.localeCompare(aLatest);
+    });
+  }, [projects]);
+
+  const activeSeriesGroup = useMemo(() => {
+    if (activeProject) {
+      const key = activeProject.seriesName?.trim() || activeProject.name;
+      return seriesGroups.find((g) => g.seriesKey === key) ?? null;
+    }
+    return null;
+  }, [activeProject, seriesGroups]);
+
+  const selectSeries = useCallback(
+    (seriesKey: string) => {
+      if (seriesKey === 'all') {
+        setActiveProjectId('all');
+        return;
+      }
+      const group = seriesGroups.find((g) => g.seriesKey === seriesKey);
+      if (group) {
+        setActiveProjectId(group.activeEpisode.id);
+      }
+    },
+    [seriesGroups, setActiveProjectId]
+  );
+
+  const addForeshadowing = useCallback(
+    (input: {
+      title: string;
+      detail: string;
+      originSeriesName?: string;
+      originEpisodeLabel?: string;
+      targetSeriesName?: string;
+    }) => {
+      const title = input.title.trim();
+      if (!title) return;
+      const now = new Date().toISOString();
+      const item: ForeshadowingItem = {
+        id: `fsh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        title,
+        detail: input.detail.trim(),
+        originSeriesName: input.originSeriesName?.trim() || undefined,
+        originEpisodeLabel: input.originEpisodeLabel?.trim() || undefined,
+        targetSeriesName:
+          input.targetSeriesName?.trim() ||
+          activeSeriesGroup?.seriesKey ||
+          activeProject?.seriesName ||
+          undefined,
+        status: 'open',
+        included: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setForeshadowings((prev) => [item, ...prev]);
+      showToast(`過去のふくせん「${title}」を追加しました`, 'success');
+    },
+    [activeSeriesGroup?.seriesKey, activeProject?.seriesName, showToast]
+  );
+
+  const toggleForeshadowingIncluded = useCallback((id: string) => {
+    setForeshadowings((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, included: !item.included, updatedAt: new Date().toISOString() } : item
+      )
+    );
+  }, []);
+
+  const toggleForeshadowingStatus = useCallback((id: string) => {
+    setForeshadowings((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              status: item.status === 'open' ? 'resolved' : 'open',
+              updatedAt: new Date().toISOString(),
+            }
+          : item
+      )
+    );
+  }, []);
+
+  const deleteForeshadowing = useCallback(
+    (id: string) => {
+      setForeshadowings((prev) => prev.filter((item) => item.id !== id));
+      showToast('伏線メモを削除しました', 'info');
+    },
+    [showToast]
   );
 
   const linkedProjects = useMemo(() => {
@@ -443,7 +618,7 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
 
   const activeLinkedStoriesPayload = useMemo<RelatedProjectContextPayload[]>(() => {
     const activeSet = new Set(activeLinkedStoryIds);
-    return linkedProjects
+    const items: RelatedProjectContextPayload[] = linkedProjects
       .filter((p) => activeSet.has(p.id))
       .map((p) => {
         const doc = manuscripts[p.id];
@@ -457,7 +632,38 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
           manuscriptExcerpt: doc?.body ? doc.body.slice(0, 2600) : undefined,
         };
       });
-  }, [linkedProjects, activeLinkedStoryIds, manuscripts]);
+
+    const activeSeriesName = activeSeriesGroup?.seriesKey || activeProject?.seriesName;
+    const activeForeshadowings = foreshadowings.filter(
+      (f) =>
+        f.included &&
+        (!f.targetSeriesName || !activeSeriesName || f.targetSeriesName === activeSeriesName)
+    );
+    if (activeForeshadowings.length > 0) {
+      items.push({
+        name: '過去のふくせん（シリーズ横断で回収・意識する伏線一覧）',
+        seriesName: activeSeriesName || 'シリーズ横断',
+        status: 'open',
+        storySummary: activeForeshadowings
+          .map(
+            (f) =>
+              `・[${f.status === 'resolved' ? '回収済' : '未回収'}] ${f.title}${
+                f.originSeriesName ? `（出典: ${f.originSeriesName}${f.originEpisodeLabel ? ` ${f.originEpisodeLabel}` : ''}）` : ''
+              }: ${f.detail}`
+          )
+          .join('\n'),
+      });
+    }
+
+    return items;
+  }, [
+    linkedProjects,
+    activeLinkedStoryIds,
+    manuscripts,
+    foreshadowings,
+    activeSeriesGroup?.seriesKey,
+    activeProject?.seriesName,
+  ]);
 
   // Current manuscript for activeProjectId (falls back to clean blank doc)
   const currentManuscript = useMemo<ManuscriptDoc>(() => {
@@ -723,9 +929,12 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       continuityBible: string;
       episodes: NoteImportEpisode[];
       sourceLinks: Array<Omit<ProjectSourceLink, 'id'>>;
+      createNextDraft?: boolean;
+      magazineUrl?: string;
     }): Promise<Project> => {
       const now = new Date().toISOString();
       const seriesName = input.seriesName.trim() || 'note連載シリーズ';
+      const shouldCreateNext = input.createNextDraft !== false;
       const createdPastProjects: Project[] = [];
       const createdPastProjectIds: string[] = [];
       const newManuscripts: Record<string, ManuscriptDoc> = {};
@@ -744,9 +953,33 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
         return key;
       };
 
+      const safeMagazineUrl =
+        input.magazineUrl && /^https:\/\/(www\.)?note\.com\//i.test(input.magazineUrl)
+          ? input.magazineUrl
+          : undefined;
+
       for (const ep of input.episodes) {
         const projId = `proj-note-${Date.now().toString(36)}-${ep.episodeNumber}-${Math.random().toString(36).slice(2, 5)}`;
         const epTitle = ep.title.trim() || `第${ep.episodeNumber}話`;
+        const epLinks: ProjectSourceLink[] = [
+          {
+            id: `link-note-${ep.episodeNumber}-${Date.now().toString(36)}`,
+            label: `note公開記事（第${ep.episodeNumber}話）`,
+            service: 'note',
+            kind: 'note',
+            url: ep.sourceUrl,
+          },
+        ];
+        if (safeMagazineUrl) {
+          epLinks.push({
+            id: `link-mag-${ep.episodeNumber}-${Date.now().toString(36)}`,
+            label: `noteマガジン：${seriesName}`,
+            service: 'note',
+            kind: 'other',
+            url: safeMagazineUrl,
+          });
+        }
+
         const pastProj: Project = {
           id: projId,
           name: epTitle.startsWith(`第${ep.episodeNumber}話`) ? epTitle : `第${ep.episodeNumber}話：${epTitle}`,
@@ -758,15 +991,7 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
           continuityBible: input.continuityBible,
           linkedProjectIds: [...createdPastProjectIds],
           sourceUrl: ep.sourceUrl,
-          sourceLinks: [
-            {
-              id: `link-note-${ep.episodeNumber}-${Date.now().toString(36)}`,
-              label: `note公開記事（第${ep.episodeNumber}話）`,
-              service: 'note',
-              kind: 'note',
-              url: ep.sourceUrl,
-            },
-          ],
+          sourceLinks: epLinks,
           createdAt: now,
           updatedAt: now,
         };
@@ -808,6 +1033,24 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      if (!shouldCreateNext && createdPastProjects.length > 0) {
+        const lastPast = createdPastProjects[createdPastProjects.length - 1];
+        setProjects((prev) => [...createdPastProjects.reverse(), ...prev]);
+        setManuscripts((prev) => ({ ...prev, ...newManuscripts }));
+        if (newEntries.length > 0) {
+          setEntries((prev) => [...newEntries, ...prev]);
+        }
+        setActiveProjectIdState(lastPast.id);
+        setActiveLinkedStoryIds(lastPast.linkedProjectIds ?? []);
+        setAttachedEntryIds(newEntries.slice(0, 6).map((e) => e.id));
+        setTopView('desk');
+        showToast(
+          `マガジン「${seriesName}」（全${input.episodes.length}話・挿絵${newEntries.length}点）を完結シリーズとして取り込みました`,
+          'success'
+        );
+        return lastPast;
+      }
+
       const nextEpNum = input.episodes.length + 1;
       const nextProjId = `proj-next-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       const normalizedSourceLinks: ProjectSourceLink[] = input.sourceLinks
@@ -817,10 +1060,19 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
           url: l.url.trim(),
           id: `link-src-${idx}-${Date.now().toString(36)}`,
         }));
+      if (safeMagazineUrl && !normalizedSourceLinks.some((l) => l.url === safeMagazineUrl)) {
+        normalizedSourceLinks.unshift({
+          id: `link-mag-next-${Date.now().toString(36)}`,
+          label: `noteマガジン：${seriesName}`,
+          service: 'note',
+          kind: 'other',
+          url: safeMagazineUrl,
+        });
+      }
 
       const nextProject: Project = {
         id: nextProjId,
-        name: input.nextEpisodeTitle.trim() || `第${nextEpNum}話：${seriesName}（執筆中）`,
+        name: input.nextEpisodeTitle.trim() || `第${nextEpNum}話：${seriesName}（作成中）`,
         seriesName,
         episodeNumber: nextEpNum,
         status: 'active',
@@ -859,6 +1111,163 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       return nextProject;
     },
     [entries, registerImageAsset, showToast]
+  );
+
+  const commitBatchNoteMagazines = useCallback(
+    (input: {
+      items: Array<{
+        magazine: NoteMagazineSummary;
+        episodes: NoteMagazineEpisodeSummary[];
+      }>;
+      linkSequential?: boolean;
+      createNextDraftOnLast?: boolean;
+    }): Project | null => {
+      if (input.items.length === 0) return null;
+      const now = new Date().toISOString();
+      const existingBySourceUrl = new Map<string, Project>();
+      for (const p of projects) {
+        if (p.sourceUrl) existingBySourceUrl.set(p.sourceUrl, p);
+      }
+
+      const newlyCreatedProjects: Project[] = [];
+      const newManuscripts: Record<string, ManuscriptDoc> = {};
+      let prevSeriesTailIds: string[] = [];
+      let lastFocusProject: Project | null = null;
+      let totalEpisodesAdded = 0;
+
+      input.items.forEach((item, magIdx) => {
+        const seriesName = item.magazine.name.trim() || `noteマガジン ${magIdx + 1}`;
+        const seriesBible = item.magazine.description.trim()
+          ? `【noteマガジン概要】\n${item.magazine.description.trim()}`
+          : '';
+        const currentSeriesIds: string[] = [];
+        const baseLinkedFromPrev = input.linkSequential !== false ? [...prevSeriesTailIds] : [];
+
+        item.episodes.forEach((ep, epIdx) => {
+          const epNumber = epIdx + 1;
+          const existing = existingBySourceUrl.get(ep.sourceUrl);
+          if (existing) {
+            currentSeriesIds.push(existing.id);
+            lastFocusProject = existing;
+            return;
+          }
+
+          const projId = `proj-mag-${Date.now().toString(36)}-${magIdx}-${epNumber}-${Math.random().toString(36).slice(2, 5)}`;
+          const epTitle = ep.title.trim() || `第${epNumber}話`;
+          const linkedIds = Array.from(new Set([...baseLinkedFromPrev, ...currentSeriesIds]));
+
+          const proj: Project = {
+            id: projId,
+            name: epTitle,
+            seriesName,
+            episodeNumber: epNumber,
+            status: 'completed',
+            description: `noteマガジン「${seriesName}」より連携（${ep.sourceUrl}）`,
+            storySummary: ep.excerpt || `${seriesName} 第${epNumber}話`,
+            continuityBible: seriesBible,
+            linkedProjectIds: linkedIds,
+            sourceUrl: ep.sourceUrl,
+            sourceLinks: [
+              {
+                id: `link-ep-${magIdx}-${epNumber}-${Date.now().toString(36)}`,
+                label: `note記事（第${epNumber}話）`,
+                service: 'note',
+                kind: 'note',
+                url: ep.sourceUrl,
+              },
+              {
+                id: `link-mag-${magIdx}-${epNumber}-${Date.now().toString(36)}`,
+                label: `マガジン：${seriesName}`,
+                service: 'note',
+                kind: 'other',
+                url: item.magazine.magazineUrl,
+              },
+            ],
+            createdAt: ep.publishAt || now,
+            updatedAt: now,
+          };
+
+          newlyCreatedProjects.push(proj);
+          currentSeriesIds.push(projId);
+          lastFocusProject = proj;
+          totalEpisodesAdded += 1;
+
+          newManuscripts[projId] = {
+            projectId: projId,
+            title: epTitle,
+            format: 'note',
+            body: ep.excerpt
+              ? `${ep.excerpt}\n\n（公開記事URL: ${ep.sourceUrl}）`
+              : `（公開記事URL: ${ep.sourceUrl}）`,
+            updatedAt: now,
+          };
+        });
+
+        // Optionally append a dashed in-progress next episode to the last magazine
+        const isLastMag = magIdx === input.items.length - 1;
+        if (isLastMag && input.createNextDraftOnLast) {
+          const nextNum = item.episodes.length + 1;
+          const nextId = `proj-mag-next-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+          const nextLinked = Array.from(new Set([...baseLinkedFromPrev, ...currentSeriesIds]));
+          const nextProj: Project = {
+            id: nextId,
+            name: `第${nextNum}話：${seriesName}（作成中）`,
+            seriesName,
+            episodeNumber: nextNum,
+            status: 'active',
+            description: `マガジン「${seriesName}」の続きとして作成中。`,
+            storySummary: `${seriesName} 第${item.episodes.length}話の続き。`,
+            continuityBible: seriesBible,
+            linkedProjectIds: nextLinked,
+            sourceLinks: [
+              {
+                id: `link-mag-draft-${Date.now().toString(36)}`,
+                label: `マガジン：${seriesName}`,
+                service: 'note',
+                kind: 'other',
+                url: item.magazine.magazineUrl,
+              },
+            ],
+            createdAt: now,
+            updatedAt: now,
+          };
+          newlyCreatedProjects.push(nextProj);
+          currentSeriesIds.push(nextId);
+          lastFocusProject = nextProj;
+          newManuscripts[nextId] = {
+            projectId: nextId,
+            title: nextProj.name,
+            format: 'note',
+            body: '',
+            updatedAt: now,
+          };
+        }
+
+        if (currentSeriesIds.length > 0) {
+          // Carry forward the latest episode of this magazine so the next magazine connects with an arrow
+          prevSeriesTailIds = [currentSeriesIds[currentSeriesIds.length - 1]];
+        }
+      });
+
+      if (newlyCreatedProjects.length > 0) {
+        setProjects((prev) => [...newlyCreatedProjects.reverse(), ...prev]);
+        setManuscripts((prev) => ({ ...prev, ...newManuscripts }));
+      }
+
+      if (lastFocusProject) {
+        const focus = lastFocusProject as Project;
+        setActiveProjectIdState(focus.id);
+        setActiveLinkedStoryIds(focus.linkedProjectIds ?? []);
+        setTopView('desk');
+      }
+
+      showToast(
+        `${input.items.length}件のマガジン（${totalEpisodesAdded}話）をシリーズとして連携しました`,
+        'success'
+      );
+      return lastFocusProject;
+    },
+    [projects, showToast]
   );
 
   const createEntry = useCallback(
@@ -1477,6 +1886,9 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       dockOpen,
       setDockOpen,
       projects,
+      seriesGroups,
+      activeSeriesGroup,
+      selectSeries,
       activeProjectId,
       setActiveProjectId,
       activeProject,
@@ -1484,6 +1896,11 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       activeLinkedStoryIds,
       toggleLinkedStoryContext,
       activeLinkedStoriesPayload,
+      foreshadowings,
+      addForeshadowing,
+      toggleForeshadowingIncluded,
+      toggleForeshadowingStatus,
+      deleteForeshadowing,
       createProject,
       createNextEpisode,
       updateProject,
@@ -1491,6 +1908,7 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       addProjectSourceLink,
       removeProjectSourceLink,
       commitImportedNoteSeries,
+      commitBatchNoteMagazines,
       projectModalMode,
       setProjectModalMode,
       noteImportModalOpen,
@@ -1575,6 +1993,9 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       secondaryTool,
       dockOpen,
       projects,
+      seriesGroups,
+      activeSeriesGroup,
+      selectSeries,
       activeProjectId,
       setActiveProjectId,
       activeProject,
@@ -1582,6 +2003,11 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       activeLinkedStoryIds,
       toggleLinkedStoryContext,
       activeLinkedStoriesPayload,
+      foreshadowings,
+      addForeshadowing,
+      toggleForeshadowingIncluded,
+      toggleForeshadowingStatus,
+      deleteForeshadowing,
       createProject,
       createNextEpisode,
       updateProject,
@@ -1589,6 +2015,7 @@ export function LexisProvider({ children }: { children: React.ReactNode }) {
       addProjectSourceLink,
       removeProjectSourceLink,
       commitImportedNoteSeries,
+      commitBatchNoteMagazines,
       projectModalMode,
       noteImportModalOpen,
       manuscripts,

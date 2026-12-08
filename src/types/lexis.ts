@@ -18,7 +18,7 @@ export type WorkbenchKind =
 
 export type LayoutMode = 'single' | 'split' | 'dictionary';
 
-export type TopView = 'desk' | 'research' | 'analyze' | 'external' | 'dictionary';
+export type TopView = 'desk' | 'timeline' | 'publish' | 'research' | 'analyze' | 'external' | 'dictionary';
 
 export type DeskSplitMode = 'balanced' | 'writer-wide' | 'focus';
 
@@ -58,6 +58,64 @@ export interface EmotionForecast {
   analyzedAt: string;
 }
 
+export type NotePublishBlockType =
+  | 'recap'
+  | 'story'
+  | 'illustration'
+  | 'musicful'
+  | 'hashtags'
+  | 'note';
+
+export interface NotePublishBlock {
+  id: string;
+  type: NotePublishBlockType;
+  enabled: boolean;
+  heading?: string;
+  text: string;
+  linkLabel?: string;
+  linkUrl?: string;
+  introNote?: string;
+  entryKey?: string;
+  caption?: string;
+  imageDataUrl?: string;
+  hashtags?: string[];
+}
+
+export interface NotePublishLayout {
+  title: string;
+  coverEntryKey?: string;
+  blocks: NotePublishBlock[];
+  includeImageGuidesInCopy: boolean;
+  updatedAt: string;
+}
+
+export type TimelineTrackId = 'visual' | 'story' | 'audio' | 'foreshadow';
+
+export type TimelineCueRole = 'intro' | 'development' | 'climax' | 'afterglow' | 'setup' | 'payoff';
+
+export interface TimelineClip {
+  id: string;
+  track: TimelineTrackId;
+  title: string;
+  startSec: number;
+  durationSec: number;
+  text?: string;
+  entryKey?: string;
+  foreshadowId?: string;
+  cueRole?: TimelineCueRole;
+  note?: string;
+  muted?: boolean;
+}
+
+export interface TimelineState {
+  clips: TimelineClip[];
+  totalDurationSec: number;
+  zoomPxPerSec: number;
+  mutedTracks?: Partial<Record<TimelineTrackId, boolean>>;
+  lockedTracks?: Partial<Record<TimelineTrackId, boolean>>;
+  updatedAt: string;
+}
+
 export interface ManuscriptDoc {
   projectId: string;
   title: string;
@@ -65,6 +123,8 @@ export interface ManuscriptDoc {
   body: string;
   previousBody?: string;
   emotionForecast?: EmotionForecast;
+  publishLayout?: NotePublishLayout;
+  timeline?: TimelineState;
   updatedAt: string;
 }
 
@@ -115,6 +175,28 @@ export interface Project {
   sourceLinks?: ProjectSourceLink[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ForeshadowingItem {
+  id: string;
+  title: string;
+  detail: string;
+  originSeriesName?: string;
+  originEpisodeLabel?: string;
+  targetSeriesName?: string;
+  status: 'open' | 'resolved';
+  included: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SeriesGroup {
+  seriesKey: string;
+  label: string;
+  episodes: Project[];
+  activeEpisode: Project;
+  status: ProjectStatus;
+  linkedSeriesKeys: string[];
 }
 
 export interface ChatMessage {

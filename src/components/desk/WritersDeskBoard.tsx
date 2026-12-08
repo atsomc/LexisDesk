@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   AudioLines,
   BookOpen,
   BookOpenCheck,
   Check,
+  ChevronDown,
+  ChevronUp,
   CopyPlus,
   Database,
   Download,
@@ -23,6 +26,7 @@ import {
   Send,
   Settings2,
   Sparkles,
+  Trash2,
   Upload,
   Wand2,
   X,
@@ -152,12 +156,20 @@ function buildInsertSnippet(entry: DictionaryEntry): string {
 export function WritersDeskBoard() {
   const {
     projects,
+    seriesGroups,
+    activeSeriesGroup,
+    selectSeries,
     activeProjectId,
     setActiveProjectId,
     activeProject,
     linkedProjects,
     activeLinkedStoryIds,
     toggleLinkedStoryContext,
+    foreshadowings,
+    addForeshadowing,
+    toggleForeshadowingIncluded,
+    toggleForeshadowingStatus,
+    deleteForeshadowing,
     createNextEpisode,
     addProjectSourceLink,
     removeProjectSourceLink,
@@ -196,6 +208,11 @@ export function WritersDeskBoard() {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [showLinkedDetails, setShowLinkedDetails] = useState(false);
+  const [showSeriesMap, setShowSeriesMap] = useState(true);
+  const [showForeshadowingForm, setShowForeshadowingForm] = useState(false);
+  const [fshTitle, setFshTitle] = useState('');
+  const [fshDetail, setFshDetail] = useState('');
+  const [fshOriginSeries, setFshOriginSeries] = useState('');
 
   // Source AI chat / reference link bar state
   const [linkComposerOpen, setLinkComposerOpen] = useState(false);
@@ -221,6 +238,43 @@ export function WritersDeskBoard() {
     () => activeProject?.sourceLinks?.find((l) => l.id === activeClipSourceLinkId) ?? null,
     [activeProject?.sourceLinks, activeClipSourceLinkId]
   );
+
+  const linkedSeriesGroups = useMemo(() => {
+    if (!activeSeriesGroup) return [];
+    const byKey = new Map(seriesGroups.map((g) => [g.seriesKey, g]));
+    return activeSeriesGroup.linkedSeriesKeys
+      .map((k) => byKey.get(k))
+      .filter((g): g is NonNullable<typeof g> => Boolean(g));
+  }, [activeSeriesGroup, seriesGroups]);
+
+  const visibleForeshadowings = useMemo(() => {
+    const activeKey = activeSeriesGroup?.seriesKey;
+    return foreshadowings.filter(
+      (f) => !activeKey || !f.targetSeriesName || f.targetSeriesName === activeKey
+    );
+  }, [foreshadowings, activeSeriesGroup?.seriesKey]);
+
+  const activeForeshadowingsCount = useMemo(
+    () => visibleForeshadowings.filter((f) => f.included).length,
+    [visibleForeshadowings]
+  );
+
+  const handleAddForeshadowing = () => {
+    if (!fshTitle.trim()) return;
+    addForeshadowing({
+      title: fshTitle.trim(),
+      detail: fshDetail.trim() || fshTitle.trim(),
+      originSeriesName:
+        fshOriginSeries.trim() ||
+        linkedSeriesGroups[0]?.label ||
+        activeSeriesGroup?.label,
+      targetSeriesName: activeSeriesGroup?.seriesKey,
+    });
+    setFshTitle('');
+    setFshDetail('');
+    setFshOriginSeries('');
+    setShowForeshadowingForm(false);
+  };
 
   useEffect(() => {
     setActiveClipSourceLinkId(null);
@@ -597,49 +651,48 @@ export function WritersDeskBoard() {
         </div>
       )}
 
-      {/* Desk Header: Project Switcher + Series Continuation */}
+      {/* Desk Header: Series (= Project) Switcher + Foreshadowing + Episode Flow */}
       <div className="px-4 py-3 border-b border-[#243045] bg-[#0F172A] space-y-2.5 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <select
-              value={activeProjectId}
+              value={activeSeriesGroup ? activeSeriesGroup.seriesKey : 'all'}
               onChange={(e) => {
-                setActiveProjectId(e.target.value);
+                selectSeries(e.target.value);
                 setOriginFilter('all');
               }}
-              aria-label="作業中のプロジェクトを選択"
+              aria-label="作業中のプロジェクト（シリーズ）を選択"
               className="min-w-0 max-w-[340px] flex-1 bg-[#111827] border border-[#33435E] focus:border-[#38BDF8] focus:outline-none rounded px-2.5 py-1.5 text-xs font-semibold text-[#F8FAFC] truncate"
             >
-              {projects.map((p) => {
-                const prefix = p.seriesName
-                  ? `[${p.seriesName}${p.episodeNumber != null ? ` #${p.episodeNumber}` : ''}] `
-                  : p.status === 'completed'
-                    ? '[完結] '
-                    : '';
+              {seriesGroups.map((sg) => {
+                const inProgress = sg.episodes.filter((ep) => ep.status !== 'completed');
+                const statusTag =
+                  inProgress.length > 0
+                    ? `作成中${inProgress[inProgress.length - 1].episodeNumber != null ? ` 第${inProgress[inProgress.length - 1].episodeNumber}話` : ''}`
+                    : '完結';
                 return (
-                  <option key={p.id} value={p.id}>
-                    {prefix}
-                    {p.name}
+                  <option key={sg.seriesKey} value={sg.seriesKey}>
+                    {sg.label}（全{sg.episodes.length}話 · {statusTag}）
                   </option>
                 );
               })}
-              <option value="all">すべてのプロジェクト（横断表示）</option>
+              <option value="all">すべてのシリーズ（横断表示）</option>
             </select>
 
             <button
               type="button"
               onClick={() => setNoteImportModalOpen(true)}
-              title="公開済みnote記事のURL（1〜3話など）をまとめて取り込み、次話デスクを一括準備します"
+              title="note.comのマガジン一覧URLから過去作をシリーズとして一括連携・または個別記事URLを取り込みます"
               className="px-2.5 py-1.5 bg-[#0F1C2E] hover:bg-[#172A45] border border-[#38BDF8]/60 text-[#38BDF8] rounded text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <BookOpenCheck className="w-3.5 h-3.5" />
-              <span>note過去話取込</span>
+              <span>noteマガジン連携</span>
             </button>
 
             <button
               type="button"
               onClick={() => setProjectModalMode('create')}
-              title="新規プロジェクトを作成"
+              title="新規シリーズ・新規話を追加"
               className="px-2 py-1.5 bg-[#111827] hover:bg-[#182234] border border-[#243045] text-[#CBD5E1] hover:text-[#F8FAFC] rounded text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[#38BDF8]" />
@@ -650,21 +703,30 @@ export function WritersDeskBoard() {
               <>
                 <button
                   type="button"
-                  onClick={() => createNextEpisode(activeProject.id)}
-                  title="このプロジェクトを前話として自動リンクし、続きの話を新規作成します"
-                  className="px-2 py-1.5 bg-[#111827] hover:bg-[#182234] border border-[#243045] text-[#CBD5E1] hover:text-[#F8FAFC] rounded text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <GitBranchPlus className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  <span>続きの話</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setProjectModalMode('edit')}
-                  title="プロット基準・シリーズ設定・関連プロジェクトの紐づけ"
+                  title="シリーズ設定・この話のあらすじ・関連話の紐づけ"
                   className="px-2 py-1.5 bg-[#111827] hover:bg-[#182234] border border-[#243045] text-[#CBD5E1] hover:text-[#F8FAFC] rounded text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Settings2 className="w-3.5 h-3.5 text-[#94A3B8]" />
                   <span>設定</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSeriesMap((v) => !v)}
+                  title="プロジェクト（シリーズ）・各話・過去のふくせん関係図の表示を切り替え"
+                  className={`px-2 py-1.5 border rounded text-xs flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                    showSeriesMap
+                      ? 'bg-[#0F1C2E] border-[#38BDF8]/60 text-[#38BDF8]'
+                      : 'bg-[#111827] border-[#243045] text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  <GitBranchPlus className="w-3.5 h-3.5" />
+                  <span>構成図</span>
+                  {showSeriesMap ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
                 </button>
               </>
             )}
@@ -680,28 +742,301 @@ export function WritersDeskBoard() {
           </button>
         </div>
 
-        {/* Linked Series / Previous Episodes Strip */}
-        {activeProject && (
-          <div className="bg-[#0B111E] border border-[#243045] rounded px-3 py-2 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
+        {/* Series (= Project) Flow & Cross-Series Foreshadowings */}
+        {activeProject && activeSeriesGroup && (
+          <div className="bg-[#0B111E] border border-[#243045] rounded px-3 py-2.5 space-y-2.5">
+            {showSeriesMap && (
+              <>
+                {/* Top Layer: 過去のふくせん (Cross-Series Foreshadowing Threads) */}
+                <div className="bg-[#111827] border border-[#F59E0B]/40 rounded-md px-2.5 py-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <Sparkles className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                      <span className="font-semibold text-[#FDE68A]">過去のふくせん</span>
+                      <span className="text-[#94A3B8] hidden sm:inline">
+                        （シリーズを跨いで次話へ繋ぐ伏線・謎）
+                      </span>
+                      <span className="text-[#64748B] tabular-nums">
+                        · {activeForeshadowingsCount}/{visibleForeshadowings.length}件 執筆へ反映ON
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowForeshadowingForm((v) => !v)}
+                      className="text-[11px] text-[#FBBF24] hover:underline flex items-center gap-0.5"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{showForeshadowingForm ? '閉じる' : 'ふくせんを追加'}</span>
+                    </button>
+                  </div>
+
+                  {showForeshadowingForm && (
+                    <div className="bg-[#0B111E] border border-[#33435E] rounded p-2 space-y-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        <input
+                          type="text"
+                          value={fshTitle}
+                          onChange={(e) => setFshTitle(e.target.value)}
+                          placeholder="伏線名（例: 真鍮コンパスの秘密）"
+                          className="sm:col-span-2 bg-[#111827] border border-[#243045] focus:border-[#FBBF24] focus:outline-none rounded px-2 py-1 text-xs text-[#F8FAFC]"
+                        />
+                        <input
+                          type="text"
+                          value={fshOriginSeries}
+                          onChange={(e) => setFshOriginSeries(e.target.value)}
+                          placeholder={`出典（例: ${linkedSeriesGroups[0]?.label || activeSeriesGroup.label}）`}
+                          className="bg-[#111827] border border-[#243045] focus:border-[#FBBF24] focus:outline-none rounded px-2 py-1 text-xs text-[#CBD5E1]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={fshDetail}
+                          onChange={(e) => setFshDetail(e.target.value)}
+                          placeholder="詳細メモ（何が未回収か・どう回収したいか）"
+                          className="flex-1 bg-[#111827] border border-[#243045] focus:border-[#FBBF24] focus:outline-none rounded px-2 py-1 text-xs text-[#CBD5E1]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!fshTitle.trim()}
+                          onClick={handleAddForeshadowing}
+                          className="px-2.5 py-1 bg-[#F59E0B] hover:bg-[#D97706] disabled:opacity-40 text-[#0B111E] font-semibold text-[11px] rounded shrink-0"
+                        >
+                          追加
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {visibleForeshadowings.length === 0 ? (
+                    <p className="text-[11px] text-[#64748B]">
+                      過去シリーズや前話から残っている伏線を登録すると、シリーズをまたいでGemini執筆へ引き継がれます。
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {visibleForeshadowings.map((f) => (
+                        <div
+                          key={f.id}
+                          title={f.detail}
+                          className={`group rounded border px-2 py-1 text-[11px] flex items-center gap-1.5 transition-colors ${
+                            f.included
+                              ? 'bg-[#1B1710] border-[#F59E0B]/60 text-[#FDE68A]'
+                              : 'bg-[#0E1525] border-[#243045] text-[#64748B]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleForeshadowingIncluded(f.id)}
+                            title="執筆AIへの伏線引き継ぎ ON/OFF"
+                            className={`w-3 h-3 rounded-sm flex items-center justify-center shrink-0 ${
+                              f.included
+                                ? 'bg-[#F59E0B] text-[#0B111E]'
+                                : 'border border-[#475569]'
+                            }`}
+                          >
+                            {f.included && <Check className="w-2.5 h-2.5" />}
+                          </button>
+                          <span className="font-medium max-w-[190px] truncate">{f.title}</span>
+                          {f.originSeriesName && (
+                            <span className="text-[10px] text-[#94A3B8] max-w-[110px] truncate hidden md:inline">
+                              ← {f.originSeriesName}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleForeshadowingStatus(f.id)}
+                            title="クリックで 未回収 / 回収済 を切り替え"
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                              f.status === 'resolved'
+                                ? 'bg-[#064E3B] text-[#6EE7B7]'
+                                : 'bg-[#451A03] text-[#FCD34D]'
+                            }`}
+                          >
+                            {f.status === 'resolved' ? '回収済' : '未回収'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteForeshadowing(f.id)}
+                            aria-label={`${f.title}を削除`}
+                            className="text-[#64748B] hover:text-[#FCA5A5] opacity-60 group-hover:opacity-100 shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Flow Layer: [前プロジェクト＝シリーズ] → [現プロジェクト＝シリーズ: [話][話][点線: 作成中の話] →] */}
+                <div className="flex flex-wrap items-stretch gap-2 overflow-x-auto pb-0.5">
+                  {linkedSeriesGroups.map((prevSeries) => (
+                    <div key={prevSeries.seriesKey} className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectSeries(prevSeries.seriesKey);
+                          setOriginFilter('all');
+                        }}
+                        title={`${prevSeries.label} を開く`}
+                        className="text-left bg-[#111827] hover:bg-[#162033] border border-[#33435E] hover:border-[#38BDF8]/60 rounded-md px-2.5 py-2 space-y-1.5 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-[#94A3B8]">
+                          <span className="font-semibold text-[#CBD5E1] max-w-[130px] truncate">
+                            {prevSeries.label}
+                          </span>
+                          <span className="shrink-0 text-[#64748B]">
+                            {prevSeries.status === 'completed' ? '完結' : '進行中'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {prevSeries.episodes.slice(0, 4).map((ep) => (
+                            <span
+                              key={ep.id}
+                              className="px-1.5 py-0.5 rounded border border-[#243045] bg-[#0B111E] text-[10px] text-[#94A3B8] tabular-nums"
+                            >
+                              {ep.episodeNumber != null ? `${ep.episodeNumber}話` : '話'}
+                            </span>
+                          ))}
+                          {prevSeries.episodes.length > 4 && (
+                            <span className="text-[10px] text-[#64748B]">
+                              +{prevSeries.episodes.length - 4}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      <ArrowRight className="w-4 h-4 text-[#64748B] shrink-0" />
+                    </div>
+                  ))}
+
+                  {/* Active Series (= Project) Container Box */}
+                  <div className="flex-1 min-w-[260px] bg-[#111827] border border-[#38BDF8]/55 rounded-md px-3 py-2 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#38BDF8] bg-[#0F1C2E] px-1.5 py-0.5 rounded shrink-0">
+                          プロジェクト＝シリーズ
+                        </span>
+                        <span className="font-semibold text-[#F8FAFC] truncate">
+                          {activeSeriesGroup.label}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-[#94A3B8] tabular-nums shrink-0">
+                        全{activeSeriesGroup.episodes.length}話
+                      </span>
+                    </div>
+
+                    {/* Episodes Chain Inside Active Series */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeSeriesGroup.episodes.map((ep, idx) => {
+                        const isSelected = ep.id === activeProjectId;
+                        const isDraft = ep.status !== 'completed';
+                        const shortSub = ep.name.replace(/^第\d+話[：:\s]*/, '').slice(0, 14);
+                        const epLabel =
+                          ep.episodeNumber != null ? `第${ep.episodeNumber}話` : `話${idx + 1}`;
+
+                        return (
+                          <button
+                            key={ep.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveProjectId(ep.id);
+                              setOriginFilter('all');
+                            }}
+                            title={`${ep.name}（${isDraft ? '作成中' : '完結・公開済'}）`}
+                            className={`px-2.5 py-1.5 rounded text-left transition-all flex flex-col min-w-[78px] max-w-[140px] ${
+                              isDraft
+                                ? 'border-2 border-dashed border-[#38BDF8]'
+                                : 'border border-[#33435E]'
+                            } ${
+                              isSelected
+                                ? 'bg-[#0F2438] ring-1 ring-[#38BDF8] text-[#F8FAFC]'
+                                : 'bg-[#0B111E] hover:bg-[#141E30] text-[#CBD5E1]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5 w-full">
+                              <span className="text-[11px] font-bold tabular-nums">{epLabel}</span>
+                              <span
+                                className={`text-[9px] px-1 rounded shrink-0 ${
+                                  isDraft
+                                    ? 'bg-[#0F1C2E] text-[#38BDF8]'
+                                    : 'bg-[#1E293B] text-[#94A3B8]'
+                                }`}
+                              >
+                                {isDraft ? '作成中' : '話'}
+                              </span>
+                            </div>
+                            {shortSub && (
+                              <span className="text-[10px] text-[#94A3B8] truncate w-full mt-0.5">
+                                {shortSub}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      <ArrowRight className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+
+                      <button
+                        type="button"
+                        onClick={() => createNextEpisode(activeProject.id)}
+                        title="このシリーズの続きとなる新しい「作成中の話」を追加します"
+                        className="px-2.5 py-1.5 rounded border border-dashed border-[#475569] hover:border-[#38BDF8] bg-[#0B111E] hover:bg-[#0F1C2E] text-[11px] text-[#94A3B8] hover:text-[#38BDF8] flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>次の話</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Compact Context Strip: Linked Episodes Toggle + Summary Drawer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <Link2 className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
-                <span className="font-semibold text-[#E6EDF7]">連作・関連プロジェクト連携</span>
-                <span>·</span>
-                <span className="tabular-nums">
-                  {linkedProjects.length > 0
-                    ? `${linkedProjects.length}件リンク中（うち${activeLinkedStoryIds.length}件の流れをGeminiへ送信）`
-                    : '未リンク（過去話や完結シリーズを紐づけ可能）'}
-                </span>
+                <span className="text-[#94A3B8]">前話・関連話の引き継ぎ:</span>
+                {linkedProjects.length === 0 ? (
+                  <span className="text-[#64748B]">未リンク</span>
+                ) : (
+                  linkedProjects.map((lp) => {
+                    const isOn = activeLinkedStoryIds.includes(lp.id);
+                    const count = linkedProjectEntries.filter((e) => e.projectId === lp.id).length;
+                    return (
+                      <button
+                        key={lp.id}
+                        type="button"
+                        onClick={() => toggleLinkedStoryContext(lp.id)}
+                        title="クリックで前話・関連作のストーリーと設定をGemini執筆へ引き継ぐON/OFFを切り替え"
+                        className={`px-2 py-0.5 rounded border text-[11px] flex items-center gap-1 transition-colors ${
+                          isOn
+                            ? 'bg-[#0F1C2E] border-[#38BDF8] text-[#F8FAFC]'
+                            : 'bg-[#111827] border-[#243045] text-[#64748B] hover:text-[#CBD5E1]'
+                        }`}
+                      >
+                        <span
+                          className={`w-2.5 h-2.5 rounded-sm flex items-center justify-center ${
+                            isOn ? 'bg-[#38BDF8] text-[#0B111E]' : 'border border-[#475569]'
+                          }`}
+                        >
+                          {isOn && <Check className="w-2 h-2" />}
+                        </span>
+                        <span className="max-w-[160px] truncate">{lp.name}</span>
+                        <span className="text-[#94A3B8] tabular-nums">· {count}</span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
-              <div className="flex items-center gap-2.5 text-[11px]">
+
+              <div className="flex items-center gap-2.5 shrink-0">
                 {linkedProjects.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowLinkedDetails((v) => !v)}
                     className="text-[#94A3B8] hover:text-[#F8FAFC]"
                   >
-                    {showLinkedDetails ? 'あらすじを閉じる' : 'あらすじを確認'}
+                    {showLinkedDetails ? 'あらすじを閉じる' : 'あらすじ確認'}
                   </button>
                 )}
                 <button
@@ -709,42 +1044,10 @@ export function WritersDeskBoard() {
                   onClick={() => setProjectModalMode('edit')}
                   className="text-[#38BDF8] hover:underline"
                 >
-                  + 関連作を追加・編集
+                  + 関連話・設定
                 </button>
               </div>
             </div>
-
-            {linkedProjects.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {linkedProjects.map((lp) => {
-                  const isOn = activeLinkedStoryIds.includes(lp.id);
-                  const count = linkedProjectEntries.filter((e) => e.projectId === lp.id).length;
-                  return (
-                    <button
-                      key={lp.id}
-                      type="button"
-                      onClick={() => toggleLinkedStoryContext(lp.id)}
-                      title="クリックで前話・関連作のストーリーと設定をGemini執筆へ引き継ぐON/OFFを切り替え"
-                      className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 transition-colors ${
-                        isOn
-                          ? 'bg-[#0F1C2E] border-[#38BDF8] text-[#F8FAFC]'
-                          : 'bg-[#111827] border-[#243045] text-[#64748B] hover:text-[#CBD5E1]'
-                      }`}
-                    >
-                      <span
-                        className={`w-3 h-3 rounded-sm flex items-center justify-center ${
-                          isOn ? 'bg-[#38BDF8] text-[#0B111E]' : 'border border-[#475569]'
-                        }`}
-                      >
-                        {isOn && <Check className="w-2.5 h-2.5" />}
-                      </span>
-                      <span className="max-w-[200px] truncate">{lp.name}</span>
-                      <span className="text-[#94A3B8] tabular-nums">· 素材{count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
 
             {showLinkedDetails && linkedProjects.length > 0 && (
               <div className="pt-1.5 mt-1 border-t border-[#1E293B] space-y-1.5">
@@ -753,7 +1056,7 @@ export function WritersDeskBoard() {
                     <div className="min-w-0">
                       <span className="font-semibold text-[#E6EDF7]">{lp.name}</span>
                       <span className="text-[#64748B] ml-1.5">
-                        {lp.status === 'completed' ? '完結' : '執筆中'}
+                        {lp.status === 'completed' ? '完結' : '作成中'}
                       </span>
                       <p className="text-[#94A3B8] leading-relaxed mt-0.5">
                         {lp.storySummary || lp.description || 'あらすじ未入力'}

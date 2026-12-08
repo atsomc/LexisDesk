@@ -10,6 +10,8 @@ import { EntryDetailModal } from './components/dictionary/EntryDetailModal';
 import { SaveDictionaryModal } from './components/dictionary/SaveDictionaryModal';
 import { ProjectModal } from './components/project/ProjectModal';
 import { NoteSeriesImportModal } from './components/project/NoteSeriesImportModal';
+import { NotePublishStudio } from './components/publish/NotePublishStudio';
+import { TimelineStudio } from './components/timeline/TimelineStudio';
 import { AnalyzeWorkbench } from './components/workbenches/AnalyzeWorkbench';
 import { ExternalHubWorkbench } from './components/workbenches/ExternalHubWorkbench';
 import { ResearchWorkbench } from './components/workbenches/ResearchWorkbench';
@@ -18,8 +20,9 @@ import type { TopView } from './types/lexis';
 
 const TOP_NAV_ITEMS: Array<{ id: TopView; label: string }> = [
   { id: 'desk', label: '書斎デスク' },
+  { id: 'timeline', label: 'タイムライン' },
+  { id: 'publish', label: '公開準備' },
   { id: 'research', label: 'Web取材' },
-  { id: 'analyze', label: '比較・分析' },
   { id: 'external', label: '外部AI連携' },
 ];
 
@@ -110,6 +113,14 @@ function DesktopShell() {
               </div>
             </div>
           )
+        ) : topView === 'timeline' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <TimelineStudio />
+          </div>
+        ) : topView === 'publish' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <NotePublishStudio />
+          </div>
         ) : (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* Compact Auxiliary View Return Strip */}
@@ -126,11 +137,39 @@ function DesktopShell() {
                 <span className="text-[#33435E]">|</span>
                 <span className="text-xs text-[#94A3B8] truncate">{AUX_VIEW_TITLES[topView]}</span>
               </div>
-              {activeProject && (
-                <span className="text-[11px] text-[#CBD5E1] truncate max-w-xs">
-                  現在の案件: {activeProject.name}
-                </span>
-              )}
+              <div className="flex items-center gap-3 text-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTopView('analyze')}
+                  className={`whitespace-nowrap ${
+                    topView === 'analyze'
+                      ? 'text-[#F8FAFC] font-semibold'
+                      : 'text-[#94A3B8] hover:text-[#38BDF8]'
+                  }`}
+                >
+                  比較・分析
+                </button>
+                <span className="text-[#33435E]">·</span>
+                <button
+                  type="button"
+                  onClick={() => setTopView('dictionary')}
+                  className={`whitespace-nowrap ${
+                    topView === 'dictionary'
+                      ? 'text-[#F8FAFC] font-semibold'
+                      : 'text-[#94A3B8] hover:text-[#38BDF8]'
+                  }`}
+                >
+                  全辞書
+                </button>
+                {activeProject && (
+                  <>
+                    <span className="text-[#33435E] hidden md:inline">|</span>
+                    <span className="hidden md:inline text-[11px] text-[#CBD5E1] truncate max-w-xs">
+                      案件: {activeProject.name}
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flex-1 min-h-0 overflow-hidden">

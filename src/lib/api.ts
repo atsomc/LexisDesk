@@ -333,8 +333,54 @@ export function callImportNoteSeriesApi(params: {
   includeImages?: boolean;
   extractSummaries?: boolean;
   extractBible?: boolean;
+  preferredSeriesName?: string;
 }) {
   return postJson<NoteSeriesImportResponse>('/api/import/note-series', params);
+}
+
+export interface NoteMagazineSummary {
+  key: string;
+  name: string;
+  description: string;
+  noteCount: number;
+  coverUrl?: string;
+  magazineUrl: string;
+  creatorUrlname: string;
+}
+
+export interface NoteMagazinesListResponse {
+  creator: {
+    urlname: string;
+    nickname: string;
+    profile: string;
+    magazineCount: number;
+  };
+  magazines: NoteMagazineSummary[];
+}
+
+export interface NoteMagazineEpisodeSummary {
+  noteKey: string;
+  title: string;
+  excerpt: string;
+  publishAt: string;
+  sourceUrl: string;
+  eyecatchUrl?: string;
+}
+
+export interface NoteMagazineEpisodesResponse {
+  magazine: NoteMagazineSummary;
+  episodes: NoteMagazineEpisodeSummary[];
+}
+
+export function callListNoteMagazinesApi(url: string) {
+  return postJson<NoteMagazinesListResponse>('/api/import/note-magazines', { url });
+}
+
+export function callListNoteMagazineEpisodesApi(magazineKey: string, creatorUrlname?: string) {
+  return postJson<NoteMagazineEpisodesResponse>('/api/import/note-magazine-episodes', {
+    magazineKey,
+    creatorUrlname,
+  });
 }
 
 export interface SharedUrlImportResponse {

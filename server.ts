@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -23,7 +23,8 @@ const modelCooldownUntil: Record<string, number> = {};
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY が設定されていません。Settings > Secrets パネルを確認してください。');
+    console.error('[Gemini] Missing GEMINI_API_KEY in server environment.');
+    throw new Error('AI_SERVICE_UNCONFIGURED');
   }
   return new GoogleGenAI({
     apiKey,
@@ -312,9 +313,14 @@ function sanitizeSvg(rawSvg: string, aspectRatio: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[\s\S]*?(?:<\/embed>|\/>)/gi, '')
+    .replace(/<applet[\s\S]*?<\/applet>/gi, '')
+    .replace(/<meta[^>]*>/gi, '')
+    .replace(/<link[^>]*>/gi, '')
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
-    .replace(/href\s*=\s*["']\s*data:text\/html[^"']*["']/gi, '');
+    .replace(/(?:xlink:)?href\s*=\s*["']\s*(?:javascript:|vbscript:|data:text\/html|https?:\/\/|\/\/)[^"']*["']/gi, '')
+    .replace(/javascript:/gi, '');
 
   if (!/xmlns=/.test(svg)) {
     svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
@@ -322,14 +328,40 @@ function sanitizeSvg(rawSvg: string, aspectRatio: string): string {
   return svg;
 }
 
+function isBlockedPrivateHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4 = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
 function formatError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const name = err instanceof Error ? err.name : '';
 
-  if (raw.includes('GEMINI_API_KEY')) {
-    return { status: 500, message: raw };
+  if (raw.includes('AI_SERVICE_UNCONFIGURED') || raw.includes('GEMINI_API_KEY')) {
+    return {
+      status: 500,
+      message: 'APIキーが設定されていません。Settings > Secrets パネルを確認してください。',
+    };
   }
   if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
+    console.error('[Gemini] Auth/permission error:', raw.slice(0, 300));
     return {
       status: 403,
       message: 'APIキーの認証に失敗しました。Settings > Secrets パネルで有効なキーが設定されているか確認してください。',
@@ -341,12 +373,12 @@ function formatError(err: unknown): { status: number; message: string } {
       const waitSec = Math.ceil(retryMs / 1000);
       return {
         status: 429,
-        message: `無料枠の1分あたり上限に達しました。約${waitSec}秒後に再試行してください（Secrets パネルで有料プランキーへ切り替えると上限が拡大します）。`,
+        message: `無料枠の1分あたり上限に達しました。約${waitSec}秒後に再試行してください（Settings > Secrets パネルで有料プランキーへ切り替えると上限が拡大します）。`,
       };
     }
     return {
       status: 429,
-      message: 'APIリクエストの無料枠上限に達しました。少し時間をおいて再試行するか、Secrets パネルのプラン設定を確認してください。',
+      message: 'APIリクエストの無料枠上限に達しました。少し時間をおいて再試行するか、Settings > Secrets パネルのプラン設定を確認してください。',
     };
   }
   if (
@@ -362,15 +394,44 @@ function formatError(err: unknown): { status: number; message: string } {
       message: '現在AIサーバーへのアクセスが一時的に集中しています（自動リトライ後も混雑中）。数秒ほどおいてからもう一度お試しください。',
     };
   }
+  console.error('[Server] Unhandled AI route error:', raw.slice(0, 400));
   return {
     status: 500,
-    message: `AIリクエストの処理中にエラーが発生しました: ${raw.slice(0, 260)}`,
+    message: `AIリクエストの処理中にエラーが発生しました: ${raw.slice(0, 220)}`,
   };
 }
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Safe HTTP headers for public sharing (omit X-Frame-Options to preserve iframe compatibility)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
+    next();
+  });
+
   app.use(express.json({ limit: '28mb' }));
+
+  // Friendly JSON errors for malformed JSON or oversized uploads
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const status = (err as { status?: number } | null)?.status;
+    const type = (err as { type?: string } | null)?.type;
+    if (type === 'entity.too.large' || status === 413) {
+      res.status(413).json({
+        error: '送信データが大きすぎます。画像や添付ファイルを小さくしてから再度お試しください。',
+      });
+      return;
+    }
+    if (status === 400 && err instanceof SyntaxError) {
+      res.status(400).json({ error: 'リクエスト形式が正しくありません。' });
+      return;
+    }
+    next(err);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -1069,7 +1130,11 @@ async function startServer() {
     let currentUrl = startUrl;
     for (let hop = 0; hop < 3; hop += 1) {
       const parsed = new URL(currentUrl);
-      if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname)) {
+      if (
+        parsed.protocol !== 'https:' ||
+        isBlockedPrivateHostname(parsed.hostname) ||
+        !allowedHosts.has(parsed.hostname)
+      ) {
         throw new Error('許可されていないホストへのリダイレクトをブロックしました。');
       }
       const res = await fetch(parsed.toString(), {
@@ -1246,10 +1311,11 @@ async function startServer() {
         includeImages = true,
         extractSummaries = true,
         extractBible = true,
+        preferredSeriesName = '',
       } = req.body ?? {};
 
       const cleanUrls: string[] = Array.isArray(urls)
-        ? urls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 10)
+        ? urls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 15)
         : [];
 
       if (cleanUrls.length === 0) {
@@ -1375,7 +1441,10 @@ async function startServer() {
         }
       }
 
-      if (!suggestedSeriesName) {
+      const preferredNameTrimmed = String(preferredSeriesName || '').trim();
+      if (preferredNameTrimmed) {
+        suggestedSeriesName = preferredNameTrimmed;
+      } else if (!suggestedSeriesName) {
         suggestedSeriesName = episodes[0].title.replace(/[（(].*?[）)]/g, '').slice(0, 24) || '連載シリーズ';
       }
 
@@ -1386,6 +1455,307 @@ async function startServer() {
         suggestedNextEpisodeTitle,
         continuityBible,
         model: MODEL_FAST,
+      });
+    } catch (err) {
+      const formatted = formatError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 9b. Fetch Creator's Public note.com Magazines List (or Single Magazine Metadata)
+  const NOTE_HOSTS = new Set(['note.com', 'www.note.com']);
+  const NOTE_URLNAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+  const NOTE_MAGAZINE_KEY_RE = /^m[a-zA-Z0-9]{6,32}$/;
+
+  function sanitizeNoteImageUrl(raw: unknown): string | undefined {
+    if (typeof raw !== 'string' || !raw.trim()) return undefined;
+    try {
+      const u = new URL(raw.trim());
+      if (u.protocol !== 'https:') return undefined;
+      if (!ALLOWED_NOTE_IMAGE_HOSTS.has(u.hostname)) return undefined;
+      return u.toString();
+    } catch {
+      return undefined;
+    }
+  }
+
+  function parseNoteMagazineTarget(rawInput: string):
+    | { kind: 'creator'; urlname: string }
+    | { kind: 'magazine'; magazineKey: string; urlname?: string }
+    | null {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return null;
+
+    // Allow plain @urlname or urlname shorthand
+    const bare = trimmed.replace(/^@/, '');
+    if (!trimmed.includes('/') && !trimmed.includes(':') && NOTE_URLNAME_RE.test(bare)) {
+      return { kind: 'creator', urlname: bare };
+    }
+
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'https:') return null;
+      if (!NOTE_HOSTS.has(u.hostname)) return null;
+      const segments = u.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return null;
+
+      // https://note.com/m/<magazineKey>
+      if (segments[0] === 'm' && segments[1] && NOTE_MAGAZINE_KEY_RE.test(segments[1])) {
+        return { kind: 'magazine', magazineKey: segments[1] };
+      }
+
+      // https://note.com/<urlname>/m/<magazineKey>
+      if (
+        NOTE_URLNAME_RE.test(segments[0]) &&
+        segments[1] === 'm' &&
+        segments[2] &&
+        NOTE_MAGAZINE_KEY_RE.test(segments[2])
+      ) {
+        return { kind: 'magazine', magazineKey: segments[2], urlname: segments[0] };
+      }
+
+      // https://note.com/<urlname> or https://note.com/<urlname>/magazines
+      const reserved = new Set(['api', 'n', 'm', 'search', 'hashtag', 'categories', 'explore', 'login', 'signup']);
+      if (!reserved.has(segments[0]) && NOTE_URLNAME_RE.test(segments[0])) {
+        return { kind: 'creator', urlname: segments[0] };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/import/note-magazines', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.body?.url || '').trim();
+      const target = parseNoteMagazineTarget(rawUrl);
+      if (!target) {
+        res.status(400).json({
+          error:
+            '有効なnote.comのクリエイターURL（例: https://note.com/ユーザー名/magazines）またはマガジンURLを入力してください。',
+        });
+        return;
+      }
+
+      const headers = {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; LexisDesk/1.0)',
+      };
+
+      if (target.kind === 'magazine') {
+        const magRes = await fetchWithAllowlistRedirects(
+          `https://note.com/api/v1/magazines/${target.magazineKey}`,
+          NOTE_HOSTS,
+          headers,
+          10000
+        );
+        if (!magRes.ok) {
+          res.status(404).json({ error: '指定されたマガジンが見つかりませんでした（非公開または削除済みの可能性があります）。' });
+          return;
+        }
+        const magJson: any = await magRes.json().catch(() => null);
+        const m = magJson?.data;
+        if (!m || typeof m !== 'object') {
+          res.status(422).json({ error: 'マガジン情報の読み取りに失敗しました。' });
+          return;
+        }
+        const creatorUrlname = String(m.user?.urlname || target.urlname || '').trim();
+        const creatorNickname = String(m.user?.nickname || creatorUrlname || 'noteクリエイター').trim();
+        const magUrl = creatorUrlname
+          ? `https://note.com/${creatorUrlname}/m/${target.magazineKey}`
+          : `https://note.com/m/${target.magazineKey}`;
+
+        res.json({
+          creator: {
+            urlname: creatorUrlname,
+            nickname: creatorNickname,
+            profile: String(m.user?.profile || '').slice(0, 300),
+            magazineCount: 1,
+          },
+          magazines: [
+            {
+              key: String(m.key || target.magazineKey),
+              name: String(m.name || '無題のマガジン').trim(),
+              description: String(m.description || '').trim(),
+              noteCount: Number(m.note_count ?? m.noteCount ?? 0) || 0,
+              coverUrl: sanitizeNoteImageUrl(m.cover_rectangle || m.cover),
+              magazineUrl: magUrl,
+              creatorUrlname,
+            },
+          ],
+        });
+        return;
+      }
+
+      // Creator magazines list
+      const creatorRes = await fetchWithAllowlistRedirects(
+        `https://note.com/api/v2/creators/${target.urlname}`,
+        NOTE_HOSTS,
+        headers,
+        10000
+      );
+      if (!creatorRes.ok) {
+        res.status(404).json({ error: `noteクリエイター「${target.urlname}」が見つかりませんでした。` });
+        return;
+      }
+      const creatorJson: any = await creatorRes.json().catch(() => null);
+      const cData = creatorJson?.data ?? {};
+
+      const magazines: Array<{
+        key: string;
+        name: string;
+        description: string;
+        noteCount: number;
+        coverUrl?: string;
+        magazineUrl: string;
+        creatorUrlname: string;
+      }> = [];
+      const seenKeys = new Set<string>();
+
+      for (let page = 1; page <= 5; page += 1) {
+        const listRes = await fetchWithAllowlistRedirects(
+          `https://note.com/api/v2/creators/${target.urlname}/contents?kind=magazine&page=${page}`,
+          NOTE_HOSTS,
+          headers,
+          10000
+        );
+        if (!listRes.ok) break;
+        const listJson: any = await listRes.json().catch(() => null);
+        const contents = Array.isArray(listJson?.data?.contents) ? listJson.data.contents : [];
+        for (const item of contents) {
+          const key = String(item?.key || '').trim();
+          if (!key || !NOTE_MAGAZINE_KEY_RE.test(key) || seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          const rawOwner = String(item?.user?.urlname || target.urlname).trim();
+          const owner = NOTE_URLNAME_RE.test(rawOwner) ? rawOwner : target.urlname;
+          magazines.push({
+            key,
+            name: String(item?.name || '無題のマガジン').trim(),
+            description: String(item?.description || '').trim(),
+            noteCount: Number(item?.noteCount ?? item?.note_count ?? 0) || 0,
+            coverUrl: sanitizeNoteImageUrl(item?.coverRectangle || item?.cover),
+            magazineUrl: `https://note.com/${owner}/m/${key}`,
+            creatorUrlname: owner,
+          });
+        }
+        if (listJson?.data?.isLastPage || contents.length === 0) break;
+      }
+
+      res.json({
+        creator: {
+          urlname: String(cData.urlname || target.urlname),
+          nickname: String(cData.nickname || target.urlname),
+          profile: String(cData.profile || '').slice(0, 400),
+          magazineCount: Number(cData.magazineCount ?? magazines.length) || magazines.length,
+        },
+        magazines,
+      });
+    } catch (err) {
+      const formatted = formatError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 9c. Fetch Public Articles Inside a note.com Magazine
+  app.post('/api/import/note-magazine-episodes', async (req: Request, res: Response) => {
+    try {
+      const magazineKey = String(req.body?.magazineKey || '').trim();
+      const rawCreator = String(req.body?.creatorUrlname || '').trim();
+      const safeCreator = NOTE_URLNAME_RE.test(rawCreator) ? rawCreator : '';
+
+      if (!NOTE_MAGAZINE_KEY_RE.test(magazineKey)) {
+        res.status(400).json({ error: '有効なマガジンIDを指定してください。' });
+        return;
+      }
+
+      const headers = {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; LexisDesk/1.0)',
+      };
+
+      const magRes = await fetchWithAllowlistRedirects(
+        `https://note.com/api/v1/magazines/${magazineKey}`,
+        NOTE_HOSTS,
+        headers,
+        10000
+      );
+      if (!magRes.ok) {
+        res.status(404).json({ error: 'マガジン情報の取得に失敗しました。' });
+        return;
+      }
+      const magJson: any = await magRes.json().catch(() => null);
+      const m = magJson?.data ?? {};
+      const ownerUrlname = String(m.user?.urlname || safeCreator || '').trim();
+
+      const rawItems: Array<{
+        noteKey: string;
+        title: string;
+        excerpt: string;
+        publishAt: string;
+        sourceUrl: string;
+        eyecatchUrl?: string;
+      }> = [];
+      const seenNoteKeys = new Set<string>();
+
+      for (let page = 1; page <= 5; page += 1) {
+        const secRes = await fetchWithAllowlistRedirects(
+          `https://note.com/api/v1/layout/magazine/${magazineKey}/section?page=${page}`,
+          NOTE_HOSTS,
+          headers,
+          10000
+        );
+        if (!secRes.ok) break;
+        const secJson: any = await secRes.json().catch(() => null);
+        const section = secJson?.data?.section;
+        const contents = Array.isArray(section?.contents) ? section.contents : [];
+        for (const item of contents) {
+          const noteKey = String(item?.key || '').trim();
+          if (!noteKey || !/^n[a-zA-Z0-9]{6,24}$/.test(noteKey) || seenNoteKeys.has(noteKey)) continue;
+          seenNoteKeys.add(noteKey);
+          const itemAuthor = String(item?.user?.urlname || ownerUrlname || '').trim();
+          const safeAuthor = NOTE_URLNAME_RE.test(itemAuthor) ? itemAuthor : '';
+          const sourceUrl = safeAuthor
+            ? `https://note.com/${safeAuthor}/n/${noteKey}`
+            : `https://note.com/n/${noteKey}`;
+          const rawBody = typeof item?.body === 'string' ? item.body : '';
+          const cleanExcerpt = rawBody
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 260);
+          rawItems.push({
+            noteKey,
+            title: String(item?.name || noteKey).trim(),
+            excerpt: cleanExcerpt,
+            publishAt: String(item?.publish_at || '').trim(),
+            sourceUrl,
+            eyecatchUrl: sanitizeNoteImageUrl(item?.eyecatch),
+          });
+        }
+        if (section?.is_last_page || contents.length === 0) break;
+      }
+
+      // Sort chronologically (oldest first = 第1話 → 第2話 → ...)
+      const sorted = [...rawItems].sort((a, b) => {
+        if (a.publishAt && b.publishAt && a.publishAt !== b.publishAt) {
+          return a.publishAt.localeCompare(b.publishAt);
+        }
+        return 0;
+      });
+
+      res.json({
+        magazine: {
+          key: magazineKey,
+          name: String(m.name || '無題のマガジン').trim(),
+          description: String(m.description || '').trim(),
+          noteCount: Number(m.note_count ?? sorted.length) || sorted.length,
+          coverUrl: sanitizeNoteImageUrl(m.cover_rectangle || m.cover),
+          magazineUrl: ownerUrlname
+            ? `https://note.com/${ownerUrlname}/m/${magazineKey}`
+            : `https://note.com/m/${magazineKey}`,
+          creatorUrlname: ownerUrlname,
+        },
+        episodes: sorted,
       });
     } catch (err) {
       const formatted = formatError(err);
@@ -2019,8 +2389,24 @@ async function startServer() {
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {

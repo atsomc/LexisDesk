@@ -7,6 +7,7 @@ import {
   type DeskSplitMode,
   type DictionaryEntry,
   type ExternalService,
+  type ForeshadowingItem,
   type ManuscriptDoc,
   type Project,
   type PromptTemplate,
@@ -38,6 +39,7 @@ const STORAGE_KEYS = {
   prompts: 'lexisdesk_prompts_v1',
   deskColors: 'lexisdesk_desk_colors_v1',
   deskSplitMode: 'lexisdesk_desk_split_v1',
+  foreshadowings: 'lexisdesk_foreshadowings_v1',
 } as const;
 
 export const INITIAL_PROJECTS: Project[] = [
@@ -106,6 +108,33 @@ export const INITIAL_PROJECTS: Project[] = [
     linkedProjectIds: [],
     createdAt: '2026-12-06T09:00:00.000Z',
     updatedAt: '2026-12-06T12:00:00.000Z',
+  },
+];
+
+export const INITIAL_FORESHADOWINGS: ForeshadowingItem[] = [
+  {
+    id: 'fsh-brass-compass',
+    title: '真鍮コンパスが指す「本物の灯り」',
+    detail: '針は北ではなく、誰かが灯した本物の灯りを指す。20年前に老灯台守カイルから港町の少女へ託された。',
+    originSeriesName: '北の岬シリーズ',
+    originEpisodeLabel: '完結編',
+    targetSeriesName: '霧の港町クロニクル',
+    status: 'open',
+    included: true,
+    createdAt: '2026-11-30T19:00:00.000Z',
+    updatedAt: '2026-12-07T08:00:00.000Z',
+  },
+  {
+    id: 'fsh-unposted-letter',
+    title: '灯台レンズ室の未投函の手紙',
+    detail: '北の岬の旧灯台レンズ室の台座の隙間に納められたままの一通の手紙。第2話以降で回収予定。',
+    originSeriesName: '北の岬シリーズ',
+    originEpisodeLabel: '完結編',
+    targetSeriesName: '霧の港町クロニクル',
+    status: 'open',
+    included: true,
+    createdAt: '2026-11-30T19:00:00.000Z',
+    updatedAt: '2026-12-07T08:00:00.000Z',
   },
 ];
 
@@ -546,4 +575,9 @@ export const storage = {
     return VALID_DESK_SPLIT_MODES.has(saved) ? saved : 'balanced';
   },
   saveDeskSplitMode: (mode: DeskSplitMode) => safeWrite(STORAGE_KEYS.deskSplitMode, mode),
+
+  loadForeshadowings: (): ForeshadowingItem[] =>
+    safeRead<ForeshadowingItem[]>(STORAGE_KEYS.foreshadowings, INITIAL_FORESHADOWINGS),
+  saveForeshadowings: (items: ForeshadowingItem[]) =>
+    safeWrite(STORAGE_KEYS.foreshadowings, items),
 };
